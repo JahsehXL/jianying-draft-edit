@@ -1,40 +1,35 @@
 # Jianying Draft Edit
 
-[简体中文](../README.md) · [Download](https://github.com/JahsehXL/jianying-draft-edit/releases/latest) · [JSON reference](api.md)
+[简体中文](../README.md) · [Download Skill](https://github.com/JahsehXL/jianying-draft-edit/releases/latest) · [SKILL.md](../SKILL.md) · [JSON Reference](../references/api.md) · [AGPL-3.0-only](../LICENSE)
 
-Local editing tools for Jianying desktop projects. Your AI agent interprets the brief, inspects sources and proposes edits. This project creates editable timelines, renders approximate previews, reports problems and builds independent draft folders. It is an independent project and does not require a particular model provider.
+A model-agnostic **Agent Skill** for editing Jianying desktop projects locally. Your AI assistant (Codex, Antigravity, Cursor, or any assistant that supports Agent Skills and local Python execution) interprets your natural-language brief, inspects the timeline and media, edits a working copy, renders approximate previews, and builds an independent Jianying draft folder while keeping the original project untouched.
 
-## Choose an integration
+## Setup
 
-- **Agent Skills** — load [SKILL.md](../SKILL.md) from the extracted folder.
-- **Local execution** — invoke scripts/jy.py with a request file or JSON on stdin. Run doctor and capabilities first.
-- **MCP stdio** — install requirements-mcp.txt and launch scripts/agent_server.py with --workspace pointing to a dedicated trusted project. Place source media or projects in a subfolder such as media/ or source/ so build can write outside root. See the [configuration example](agents.md#本地-mcp). Call jy_capabilities, jy_request and optionally jy_preview (check review's boards field for available sheets). Writes are limited to output/<new-name> inside that workspace. MCP does not build nested wrappers. Use the local CLI for those after reviewing the referenced files.
-- **Chat-only models** can draft requests but cannot operate local files on their own.
+1. Download `jianying-draft-edit.zip` from the [latest release](https://github.com/JahsehXL/jianying-draft-edit/releases/latest) and extract it into your assistant's skills directory (for example `.agents/skills/jianying-draft-edit` or `.codex/skills/jianying-draft-edit`).
+2. Install Python 3.10+ and put `ffmpeg` and `ffprobe` on `PATH`.
+3. Install Python dependencies (example in PowerShell):
 
-## Quick start
-
-Use Python 3.10+ and put FFmpeg and FFprobe on PATH. Example for PowerShell, from the extracted project directory:
-
-~~~powershell
+```powershell
 python -m venv .venv
 $py = ".\.venv\Scripts\python.exe"
 & $py -m pip install -r requirements.txt
 & $py scripts/jy.py doctor
-& $py scripts/jy.py capabilities
-~~~
+```
 
-Place a permitted video of at least three seconds at media/source.mp4. Create an output folder. Run the create, describe and review examples in [examples](../examples), passing their filenames to scripts/jy.py. Inspect output/review/before/preview.mp4 and report.json. Use build.json to create a separate local draft, or set its output to a new directory in your actual draft library before building.
+Keep your media and Jianying drafts in a separate working directory outside the skill folder. Ask your assistant to read `SKILL.md` if it does not auto-discover skills.
 
-For existing work, inspect a copy, extract a readable timeline, identify top-level segment IDs and dry-run edits before saving a candidate. Run standard review, compare before and after, preserve the original. Split long reviews into windows of up to 120 seconds. Keep source media in place.
+## Capabilities & Boundaries
 
-## What to expect
+- **Structured operations** ([references/api.md](../references/api.md)): assemble timelines (`add_video`, `add_audio`, `add_image`), add/replace plain text, transform, adjust gain, trim, move, remove, and add simple zooms, with `dry_run` preview and `sha256` snapshot verification.
+- **Custom Python editing** ([references/editing.md](../references/editing.md)): for filters, masks, word-timed subtitles, batch production, or other `pyJianYingDraft` features beyond the built-in 11 operations, the assistant writes project-specific Python and reuses local review and independent draft builds.
+- **Background review & camera helpers** ([references/review.md](../references/review.md), [references/camera.md](../references/camera.md), [references/hyperframes.md](../references/hyperframes.md)): approximate video/audio preview, OCR lower-third checks, optional fixes, isolated dialogue accent analysis, manually seeded feature tracking, and transparent video overlays.
+- **Limitations**: no decryption, no live editor sync, no automatic speaker identification, and no guarantee of exact parity with Jianying-exclusive effects. Review output is an approximation; verify sensitive edits directly in Jianying.
 
-The JSON API covers media placement, trims, transforms, level changes, titles, text replacement, non-ripple moves and removals, and simple zooms. Additional Python tools support isolated dialogue analysis, manually seeded feature tracking and transparent overlays. The host agent can write project-specific Python for other supported library features.
+Tested locally on Windows with Python 3.12 and `pyJianYingDraft` 0.3.1, with automated CI on Ubuntu and Windows. Earlier samples were spot-checked in Jianying Pro 12.0.0.15020.
 
-No decryption, live synchronization, automatic speaker recognition or complete reproduction of native effects. Review output is an approximation. Verify sensitive edits in Jianying. Tested locally on Windows with Python 3.12. Older samples were checked in Jianying Pro 12.0.0.15020. No compatibility guarantee for other versions or agent clients.
-
-Use trusted media only. Requests can expose filenames, text and preview frames to the host and its AI provider. Do not share private project data. The server uses the local user's permissions and is not an OS sandbox.
+Use only trusted local projects and permitted media. Do not share private timelines, paths, credentials, or frames publicly.
 
 ## License
 
-Copyright © 2026 JahsehXL. [AGPL-3.0-only](../LICENSE) for original code and documentation starting with v0.3.0. The earlier v0.2.0 release retains its historical MIT license. Third-party components and media have their own terms.
+Copyright © 2026 JahsehXL. Original code and documentation starting with v0.3.0 are licensed under [AGPL-3.0-only](../LICENSE). The earlier v0.2.0 release retains its historical MIT license. Third-party dependencies, models, fonts, and media remain under their own licenses.

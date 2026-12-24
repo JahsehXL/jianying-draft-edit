@@ -45,7 +45,7 @@ def _has_cjk_font():
 def doctor():
     packages = {}
     for name in ("pyJianYingDraft", "numpy", "Pillow", "av", "opencv-python",
-                 "rapidocr_onnxruntime", "mcp", "faster-whisper"):
+                 "rapidocr_onnxruntime", "faster-whisper"):
         try:
             packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
