@@ -1,7 +1,9 @@
 import copy
+from pathlib import Path
 import unittest
 import draft
 import review
+import review_audio
 
 
 def sample():
@@ -34,6 +36,8 @@ class TestReview(unittest.TestCase):
         doc["tracks"].append(copy.deepcopy(doc["tracks"][0]))
         with self.assertRaises(ValueError):
             review.structure(doc, [])
+        with self.assertRaises(ValueError):
+            draft.check(doc)
 
     def test_nested_subtitle(self):
         doc = sample()
@@ -44,3 +48,14 @@ class TestReview(unittest.TestCase):
         rows = review.v.flatten(doc, set())
         self.assertFalse(rows[0]["top"])
         self.assertEqual(rows[0]["kind"], "subtitle")
+
+    def test_type_guards_and_audio_traversal(self):
+        doc = sample()
+        doc["fps"] = None
+        with self.assertRaises(ValueError):
+            draft.check(doc)
+        doc = sample()
+        doc["tracks"][0]["segments"][0]["volume"] = True
+        with self.assertRaises(ValueError):
+            draft.check(doc)
+        self.assertIsNone(review_audio.local_media("../secret.wav", Path(".")))

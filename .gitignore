@@ -4,6 +4,7 @@ __pycache__/
 .env*
 *.zip
 *.json
+!examples/*.json
 *.wav
 *.mp3
 *.mp4
@@ -14,3 +15,9 @@ __pycache__/
 *.onnx
 *.bin
 work/
+media/
+output/
+dist/
+.review-deps/
+*.mkv
+*.webm

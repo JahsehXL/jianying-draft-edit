@@ -11,9 +11,9 @@ LOCAL_FORMATS = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus",
 
 
 def local_media(value, root):
-    text = re.sub(r"^##_draftpath_placeholder_[^/]+_##(?=/)", root.as_posix(),
+    text = re.sub(r"^##_draftpath_placeholder_[^/]+_##(?=/)", lambda _: root.as_posix(),
                   value.replace("\\", "/"))
-    if "://" in text or text.startswith("//"):
+    if "://" in text or text.startswith("//") or ".." in Path(text).parts:
         return None
     path = (root / text).resolve()
     return path if path.suffix.lower() in LOCAL_FORMATS and path.is_file() else None

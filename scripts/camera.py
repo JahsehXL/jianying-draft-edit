@@ -129,7 +129,8 @@ def motion(s, m, canvas, points, peaks, box, strength):
 def apply(doc, s, keys):
     from pyJianYingDraft import KeyframeProperty
     from pyJianYingDraft.keyframe import KeyframeList
-    if not keys or any(not all(math.isfinite(v) for v in k) or len(k) != 4
+    if not keys or any(not isinstance(k, (list, tuple)) or len(k) != 4
+                       or any(type(v) not in (int, float) or not math.isfinite(v) for v in k)
                        or not 1 <= k[1] <= 1.2 for k in keys):
         raise ValueError("No usable camera plan")
     draft.add_zoom(s, [(k[0], k[1]) for k in keys])

@@ -26,7 +26,7 @@ def main():
     p.add_argument("--render-index", type=int)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
-    if args.out.exists():
+    if args.out.exists() or args.out.is_symlink():
         p.error("Choose a new output file")
     import pyJianYingDraft as j
     doc = read(args.timeline)

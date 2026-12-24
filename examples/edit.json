@@ -1,0 +1,8 @@
+{
+  "action": "edit",
+  "input": "output/base.json",
+  "dry_run": true,
+  "operations": [
+    {"op":"zoom","id":"REPLACE_WITH_VIDEO_SEGMENT_ID","points":[[0,1],[0.25,1.08],[0.7,1]]}
+  ]
+}

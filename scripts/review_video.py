@@ -109,8 +109,12 @@ class Reader:
         self.container.close()
 
 def font_path():
-    for p in [os.getenv("REVIEW_FONT"),"C:/Windows/Fonts/msyhbd.ttc",
-              "/System/Library/Fonts/PingFang.ttc","/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]:
+    for p in [os.getenv("REVIEW_FONT"), "C:/Windows/Fonts/msyhbd.ttc",
+              "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf",
+              "/System/Library/Fonts/PingFang.ttc",
+              "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+              "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+              "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"]:
         if p and Path(p).is_file(): return p
     raise ValueError("Set REVIEW_FONT to a local CJK font")
 
@@ -216,7 +220,10 @@ def render(rows,root,out,ratio,start,length,fps,notes,quick=False):
     finally:
         for rd in readers.values(): rd.close()
         if proc:
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
             if proc.wait(): raise RuntimeError("FFmpeg preview failed")
     montage(boards,out/"overview.jpg",6 if ratio<1 else 4)
     montage(details,out/"details.jpg",6 if ratio<1 else 4)

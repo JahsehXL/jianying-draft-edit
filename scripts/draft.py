@@ -96,9 +96,18 @@ def check(doc):
         missing = set(refs(d)) - set(ids) - inherited
         if missing:
             issues.append(f"{label}: unresolved references {sorted(missing)}")
-        if d.get("duration", 0) <= 0:
+        if not d.get("duration", 0) > 0:
             issues.append(f"{label}: empty duration")
+        if "fps" in d and (type(d["fps"]) not in (int, float) or not 0 < d["fps"] < math.inf):
+            issues.append(f"{label}: invalid fps")
+        seen = set()
         for s in segments(d):
+            if not s.get("id") or s["id"] in seen:
+                issues.append(f"{label}: missing or duplicate segment ID")
+            seen.add(s.get("id"))
+            vol = s.get("volume", 1)
+            if type(vol) not in (int, float) or not 0 <= vol < math.inf:
+                issues.append(f"{label}: invalid volume")
             t = s["target_timerange"]
             if t["start"] < 0 or t["duration"] <= 0 or t["start"]+t["duration"] > d["duration"]+2:
                 issues.append(f"{label}: check target range {s.get('id')}")
@@ -146,8 +155,8 @@ def add_zoom(seg, points):
     k = KeyframeList(j.KeyframeProperty.scale_x)
     last = -1
     for us, multiplier in points:
-        if not (isinstance(us, int) and last < us < source["duration"] and
-                math.isfinite(multiplier) and multiplier > 0):
+        if not (type(us) is int and last < us < source["duration"] and
+                type(multiplier) in (int, float) and math.isfinite(multiplier) and multiplier > 0):
             raise ValueError("Expected ascending in-clip microseconds and positive factors")
         k.add_keyframe(source["start"]+us, scale["x"]*multiplier)
         last = us
