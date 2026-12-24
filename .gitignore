@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv*/
+.env*
+*.zip
+*.json
+*.wav
+*.mp3
+*.mp4
+*.mov
+*.jpg
+*.png
+*.log
+*.onnx
+*.bin
+work/
