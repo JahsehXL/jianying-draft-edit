@@ -112,6 +112,17 @@ def check(doc):
             if t["start"] < 0 or t["duration"] <= 0 or t["start"]+t["duration"] > d["duration"]+2:
                 issues.append(f"{label}: check target range {s.get('id')}")
             for curve in s.get("common_keyframes", []):
+                prop = curve.get("property_type")
+                if prop == "UNIFORM_SCALE":
+                    issues.append(f"{label}: invalid UNIFORM_SCALE on {s.get('id')}, use KFTypeScaleX with uniform_scale.on")
+                if prop in ("KFTypeScaleX", "KFTypeScaleY", "KFTypePositionX", "KFTypePositionY"):
+                    for point in curve["keyframe_list"]:
+                        values = point.get("values")
+                        if (not isinstance(values, list) or len(values) != 1
+                                or type(values[0]) not in (int, float) or not math.isfinite(values[0])
+                                or ("Scale" in prop and values[0] <= 0)):
+                            issues.append(f"{label}: invalid {prop} on {s.get('id')}")
+                            break
                 times = [u.get("time_offset", 0) for u in curve["keyframe_list"]]
                 if times != sorted(set(times)):
                     issues.append(f"{label}: unsorted/duplicate keyframe times {s.get('id')}")
@@ -198,6 +209,45 @@ def append_layer(doc, kind, name, clips, *, render_index=None):
     check(candidate)
     doc.update(tracks=candidate["tracks"], materials=candidate["materials"])
     return new["id"]
+
+
+def _index_media(doc, meta, dst, stage, now):
+    """Link timeline references to local library records in the new project."""
+    pool = next(g["value"] for g in meta["draft_materials"] if g.get("type") == 0)
+    ids = {}
+    by_path = {}
+    total = 0
+    for group in ("videos","audios"):
+        for m in doc["materials"].get(group, []):
+            if not m.get("path") or m.get("type") not in ("photo","video","audio","music","extract_music"):
+                continue
+            path = Path(m["path"])
+            if not path.is_absolute():
+                continue
+            local = stage/path.relative_to(dst) if path.is_relative_to(dst) else path
+            if not local.is_file():
+                continue
+            kind = "music" if group == "audios" else m["type"]
+            key = (path,kind)
+            mid = m.get("local_material_id") or by_path.get(key) or str(uuid.uuid4())
+            if mid in ids and ids[mid] != key:
+                raise ValueError("One library ID points to different media")
+            m["local_material_id"] = mid
+            if mid in ids:
+                continue
+            ids[mid] = key
+            info = local.stat()
+            if key not in by_path:
+                total += info.st_size
+            by_path[key] = mid
+            duration = m.get("duration",0)
+            pool.append(dict(id=mid, file_Path=path.as_posix(), extra_info=path.name, metetype=kind,
+                             duration=duration, type=0, item_source=1, md5="", create_time=int(info.st_mtime),
+                             import_time=now//1000000, import_time_ms=now+len(pool),
+                             width=m.get("width",0), height=m.get("height",0),
+                             roughcut_time_range=dict(start=0,duration=duration),
+                             sub_time_range=dict(start=-1,duration=-1)))
+    meta["draft_timeline_materials_size_"] = total
 
 
 def build(doc, root, dst, *, allow_missing_cache=False):
@@ -297,8 +347,9 @@ def build(doc, root, dst, *, allow_missing_cache=False):
         meta = read(stage/"draft_meta_info.json")
         now = time.time_ns()//1000
         meta.update(draft_name=dst.name, draft_fold_path=dst.as_posix(),
-                    draft_root_path=dst.parent.as_posix(), draft_id=str(uuid.uuid4()).upper(),
+                    draft_root_path=dst.parent.as_posix(), draft_id=out["id"],
                     tm_duration=out["duration"], tm_draft_create=now, tm_draft_modified=now)
+        _index_media(out, meta, dst, stage, now)
         for name, obj in (("draft_meta_info.json",meta),("draft_content.json",out)):
             f = stage/name
             f.write_text(json.dumps(obj,ensure_ascii=False,allow_nan=False), encoding="utf-8")

@@ -15,7 +15,7 @@ def path_of(s, root):
 
 def flatten(doc, notes):
     rows = []
-    def walk(d, base, rate, lo, hi, order, inherited, chain):
+    def walk(d, base, rate, lo, hi, order, inherited, chain, parents):
         mats = dict(inherited)
         mats.update({m["id"]:m for g in d["materials"].values() if isinstance(g,list)
                      for m in g if isinstance(m,dict) and m.get("id")})
@@ -33,12 +33,15 @@ def flatten(doc, notes):
                 speed = rate * (s.get("speed") or 1)
                 m = mats[s["material_id"]]
                 refs = [mats[k] for k in s.get("extra_material_refs",[])]
+                if any(k.get("property_type","").startswith("KFTypeCommonMask") for k in s.get("common_keyframes",[])):
+                    notes.add("未模拟原生动态蒙版，需在剪映核对")
                 idx = order + (s.get("render_index",ti),)
                 child = next((r["draft"] for r in [m,*refs] if "draft" in r), None)
                 if child:
                     if id(child) in chain or len(chain)>16 or speed<=0: raise ValueError("Unsupported nesting")
-                    notes.add("复合外层变换、混合模式与不同子画布未模拟")
-                    walk(child,offset-src/speed,speed,a,b,idx,mats,chain+[id(child)])
+                    notes.add("复合片段仅近似叠加缩放与位移，外层裁边、旋转、混合和不同子画布未模拟")
+                    parent = dict(s=s, src=src, offset=offset, speed=speed)
+                    walk(child,offset-src/speed,speed,a,b,idx,mats,chain+[id(child)],(parent, *parents))
                     continue
                 typ=m.get("type","")
                 if typ not in ("video","photo","text","subtitle"):
@@ -48,16 +51,18 @@ def flatten(doc, notes):
                     notes.add("跳过倒放 "+s["id"])
                     continue
                 row=dict(s=s,m=m,a=a,b=b,src=src,speed=speed,offset=offset,order=idx,
-                         refs=refs,top=not order,ti=ti,kind=typ)
+                         refs=refs,parents=parents,top=not order,ti=ti,kind=typ)
                 if typ in ("text","subtitle"):
                     try:
                         rich=json.loads(m["content"])
                         row.update(text=rich["text"],style=rich["styles"][0])
+                        if len(rich["styles"]) > 1:
+                            notes.add("多样式字幕仅模拟首段样式，需在剪映核对高亮")
                     except (ValueError,KeyError,IndexError,TypeError):
                         notes.add("无法解析文字 "+s["id"])
                         continue
                 rows.append(row)
-    walk(doc,0,1,0,doc["duration"]/1e6,(),{},[id(doc)])
+    walk(doc,0,1,0,doc["duration"]/1e6,(),{},[id(doc)],())
     return sorted(rows,key=lambda r:r["order"])
 
 def source_time(r,t):
@@ -79,6 +84,9 @@ def transform(r,t):
         elif k=="KFTypeScaleY": sy=val
         elif k=="KFTypePositionX": x=val
         elif k=="KFTypePositionY": y=val
+    for parent in r.get("parents", ()):
+        px,py,dx,dy = transform(parent,t)
+        sx,sy,x,y = sx*px,sy*py,x*px+dx,y*py+dy
     return sx,sy,x,y
 
 class Reader:
@@ -173,10 +181,11 @@ def render(rows,root,out,ratio,start,length,fps,notes,quick=False):
         if r["b"]<=start or r["a"]>=start+length: continue
         for t in (r["a"]-.1,r["a"],r["a"]+.1,(r["a"]+r["b"])/2):
             if start<=t<start+length: special.add(min(count-1,round((t-start)*fps)))
-        for k in r["s"].get("common_keyframes",[]):
-            for p in k["keyframe_list"]:
-                t=r["offset"]+(p["time_offset"]/1e6-r["src"])/r["speed"]
-                if start<=t<start+length: special.add(min(count-1,round((t-start)*fps)))
+        for layer in (r, *r.get("parents", ())):
+            for k in layer["s"].get("common_keyframes",[]):
+                for p in k["keyframe_list"]:
+                    t=layer["offset"]+(p["time_offset"]/1e6-layer["src"])/layer["speed"]
+                    if start<=t<start+length: special.add(min(count-1,round((t-start)*fps)))
     special=sorted(special)
     special={special[i] for i in np.linspace(0,len(special)-1,min(36,len(special)),dtype=int)}
     proc=None

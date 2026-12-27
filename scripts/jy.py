@@ -12,16 +12,28 @@ import subprocess
 import sys
 
 import draft
+import native_ops
+import styling
+import precision
+import catalog
 
-VERSION = "0.3.0"
+VERSION = "0.5.0"
 FIELDS = {
     "doctor": ("", ""),
+    "resources": ("kind", "query limit free offset"),
+    "locate": ("root query", ""),
+    "cached": ("root kind name", ""),
+    "prepare": ("root job", ""),
+    "stage": ("root job input", ""),
+    "apply": ("root job token", ""),
+    "restore": ("root job token", ""),
     "capabilities": ("", ""),
-    "inspect": ("root", ""),
+    "inspect": ("root", "start end limit offset"),
     "extract": ("input out", "entry"),
-    "describe": ("input", "offset limit"),
+    "describe": ("input", "offset limit start end"),
     "check": ("input", "against"),
     "create": ("root spec", "out operations dry_run"),
+    "edit_plan": ("input plan", "root out dry_run"),
     "edit": ("input operations", "root out dry_run"),
     "review": ("input root out", "mode fix baseline start duration fps no_ocr"),
     "build": ("input root out", ""),
@@ -50,12 +62,20 @@ def doctor():
             packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             packages[name] = None
-    return dict(version=VERSION, python=sys.version.split()[0], packages=packages,
+    try:
+        catalogs = {k:len(v) for k,v in catalog._extra().items()}
+    except (ValueError, OSError, EOFError) as e:
+        catalogs = dict(error=str(e))
+    return dict(version=VERSION, python=sys.version.split()[0], packages=packages, catalogs=catalogs,
                 tools={k: bool(shutil.which(k)) for k in ("ffmpeg", "ffprobe")},
                 cjk_font=_has_cjk_font())
 
 
-def describe(doc, offset=0, limit=100):
+def describe(doc, offset=0, limit=100, start=0, end=None):
+    if end is None:
+        end = doc["duration"]/1e6
+    if any(type(x) not in (int,float) or not math.isfinite(x) for x in (start,end)) or not 0 <= start < end:
+        raise ValueError("Expected a positive time window in seconds")
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("Use offset >= 0, limit 1..500")
     pool = {m["id"]: (group, m) for group, items_list in doc["materials"].items()
@@ -65,6 +85,9 @@ def describe(doc, offset=0, limit=100):
     for i, track in enumerate(doc["tracks"]):
         track_type = track.get("type")
         for seg in track["segments"]:
+            t = seg["target_timerange"]
+            if t["start"] >= round(end*1e6) or t["start"]+t["duration"] <= round(start*1e6):
+                continue
             count += 1
             if count <= offset or len(items) == limit:
                 continue
@@ -74,6 +97,8 @@ def describe(doc, offset=0, limit=100):
             row = dict(id=seg["id"], track=i, track_type=track_type, name=track.get("name"),
                        type=mtype, start=t["start"]/1e6, duration=t["duration"]/1e6,
                        animated=bool(seg.get("common_keyframes") or seg.get("keyframe_refs")))
+            if doc.get("fps"):
+                row["frames"] = [round(x * doc["fps"]/1e6) for x in (t["start"],t["start"]+t["duration"])]
             if "volume" in seg and group in ("audios", "videos") and mtype != "photo":
                 row["volume"] = round(seg["volume"], 4) if isinstance(seg["volume"], (int, float)) else seg["volume"]
             if seg.get("speed", 1) != 1:
@@ -197,10 +222,26 @@ def execute(req):
         import edits
         return dict(protocol=1, version=VERSION, time_unit="seconds",
                     actions={k: dict(required=r.split(), optional=o.split()) for k, (r, o) in FIELDS.items()},
-                    operations={**edits.OPS, **assemble.OPS})
-    for key in ("root", "input", "out", "baseline", "against"):
+                    operations={**edits.OPS, **assemble.OPS, **native_ops.OPS, **styling.OPS, **precision.OPS},
+                    resource_kinds=list(catalog.ENUMS)+list(catalog.EXTRA))
+    if action == "resources":
+        return catalog.search(req["kind"], req.get("query", ""), req.get("limit", 50),
+                              req.get("free", False), req.get("offset", 0))
+    for key in ("root", "job", "input", "out", "baseline", "against"):
         if key in req and (not isinstance(req[key], str) or not req[key].strip()):
             raise ValueError("Expected a path for " + key)
+    if action == "cached":
+        return catalog.cached(req["root"], req["kind"], req["name"])
+    if action == "locate":
+        return dict(paths=precision.locate(Path(req["root"]), req["query"]))
+    if action in ("prepare", "stage", "apply", "restore"):
+        import transaction
+        root, job = (Path(req[k]).absolute() for k in ("root", "job"))
+        if action == "prepare":
+            return transaction.prepare(root, job)
+        if action == "stage":
+            return transaction.stage(root, job, Path(req["input"]).absolute(), sha256=req.get("sha256"))
+        return getattr(transaction, action)(root, job, req["token"])
     root = Path(req.get("root", ".")).resolve(strict=True)
     if not root.is_dir():
         raise ValueError("root must be a directory")
@@ -208,12 +249,18 @@ def execute(req):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             draft.inspect_project(root)
-        return dict(timelines=[json.loads(s) for s in output.getvalue().splitlines()])
+        result = dict(timelines=[json.loads(s) for s in output.getvalue().splitlines()])
+        if req.keys() & {"start","end","limit","offset"}:
+            timeline,digest = read_json(root/"draft_content.json")
+            draft.check(timeline)
+            result.update(describe(timeline,req.get("offset",0),req.get("limit",100),
+                                   req.get("start",0),req.get("end")),sha256=digest)
+        return result
     dry = req.get("dry_run", False)
     out = Path(req["out"]).absolute() if "out" in req else None
     if dry and out is not None:
         raise ValueError("Omit out for dry_run")
-    if action in ("create", "edit") and not dry and out is None:
+    if action in ("create", "edit", "edit_plan") and not dry and out is None:
         raise ValueError("Supply a new out path or dry_run: true")
     if out and (out.exists() or out.is_symlink()):
         raise FileExistsError("Output already exists: " + str(out))
@@ -223,7 +270,14 @@ def execute(req):
         raise ValueError("Timeline output must end in .json")
     if action == "create":
         import assemble
-        doc = assemble.create(req["spec"], root)
+        import recipe
+        spec = req["spec"]
+        if not isinstance(spec, dict):
+            raise ValueError("Expected a spec object")
+        plan = ("captions" in spec or "audio" in spec or "mask_template" in spec or "allow_uncached" in spec
+                or any(isinstance(r,dict) and ("op" not in r or {"filter","effect","mask"} & r.keys())
+                       for r in spec.get("clips",[])))
+        doc = recipe.create(spec, root) if plan else assemble.create(spec, root)
     else:
         source = Path(req["input"]).resolve(strict=True)
         doc, digest = read_json(source)
@@ -233,7 +287,7 @@ def execute(req):
             doc = draft.extract(doc, req.get("entry"))
         draft.check(doc)
         if action == "describe":
-            return dict(describe(doc, req.get("offset", 0), req.get("limit", 100)), sha256=digest)
+            return dict(describe(doc, req.get("offset", 0), req.get("limit", 100), req.get("start", 0), req.get("end")), sha256=digest)
         if action == "check":
             result = dict(summary=draft.summary(doc), sha256=digest)
             if "against" in req:
@@ -245,6 +299,8 @@ def execute(req):
             draft.build(doc, root, out)
             return dict(path=str(out), summary=draft.summary(draft.read(out/"draft_content.json")))
     initial = doc
+    if action == "edit_plan":
+        doc = precision.apply_plan(doc,req["plan"],root)
     ops = req.get("operations", [])
     if not isinstance(ops, list) or (action == "edit" and not ops):
         raise ValueError("Expected non-empty operations array")
@@ -262,15 +318,21 @@ def execute(req):
                 span = str(start_idx) if start_idx == end_idx else f"{start_idx}..{end_idx}"
                 raise ValueError(f"operations[{span}]: {msg}") from e
 
+        modules = {name: module for module in (native_ops, styling, precision) for name in module.OPS}
         batch, batch_start = [], 0
         for i, op in enumerate(ops):
             if not isinstance(op, dict) or not isinstance(op.get("op"), str):
                 raise ValueError(f"operations[{i}]: Operation needs op")
-            if op["op"] in assemble.OPS:
+            if op["op"] in assemble.OPS or op["op"] in modules:
                 if batch:
                     doc = flush(doc, batch, batch_start)
                     batch = []
                 try:
+                    if op["op"] in modules:
+                        if op["op"] == "replace_media" and "root" not in req:
+                            raise ValueError("Set root to resolve replacement media")
+                        doc = modules[op["op"]].apply(doc, op, root)
+                        continue
                     if "root" not in req:
                         raise ValueError("Set root to resolve added media")
                     doc = assemble.insert(doc, op, root)

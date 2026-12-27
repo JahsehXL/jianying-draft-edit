@@ -2,7 +2,9 @@
 import copy
 import json
 import math
+import re
 import uuid
+from pathlib import Path
 
 import draft
 
@@ -13,7 +15,10 @@ OPS = {
     "move": "id, start (target timeline seconds, same track, no ripple).",
     "trim": "id, start (seconds relative to current clip), duration (seconds to keep). Keeps the clip's target start. Plain forward 1x media and static text.",
     "zoom": "id, points ([[clip-relative seconds, multiplier], ...], ascending within a plain forward 1x video segment).",
-    "replace_text": "id, text (plain text). Preserves one full-span style. Word timing and multiple rich-text spans need manual editing.",
+    "replace_text": "id, text (plain text), optional old (exact text). Preserves one full-span style. Word timing and multiple rich-text spans need manual editing.",
+    "insert_subtitle": "id of a simple text segment, old (exact original text), text, start and duration in seconds. Copies the style to a new segment on the same track.",
+    "slide_up": "id of a simple text segment, old (exact text), duration in seconds, preset_dir (local native slide-up preset directory).",
+    "highlight": "id of a simple text segment, old (exact text), keyword (case-sensitive), color (#RRGGBB). Colors all non-overlapping matches.",
     "add_text": "text, start, duration (timeline seconds), optional size (Jianying font size, default 8), x, y (normalized coordinates, defaults 0 and -0.65), track (new unique track name).",
     "remove": "id. Removes one segment instance without ripple. Keeps shared materials and track.",
 }
@@ -24,7 +29,10 @@ FIELDS = {
     "move": ({"start"}, set()),
     "trim": ({"start", "duration"}, set()),
     "zoom": ({"points"}, set()),
-    "replace_text": ({"text"}, set()),
+    "replace_text": ({"text"}, {"old"}),
+    "insert_subtitle": ({"old", "text", "start", "duration"}, set()),
+    "slide_up": ({"old", "duration", "preset_dir"}, set()),
+    "highlight": ({"old", "keyword", "color"}, set()),
     "add_text": ({"text", "start", "duration"}, {"size", "x", "y", "track"}),
     "remove": (set(), set()),
 }
@@ -144,7 +152,7 @@ def _has_word_timing(mat):
     for key in ("words", "current_words", "word_infos", "word_timestamps", "word_indices", "word_times"):
         value = mat.get(key)
         if isinstance(value, dict):
-            if any(value.values()):
+            if value and value != {"start_time":[],"end_time":[],"text":[]}:
                 return True
         elif value:
             return True
@@ -173,9 +181,163 @@ def _replace_text(doc, seg, group, mat, value):
     new = copy.deepcopy(mat)
     new["id"] = uuid.uuid4().hex
     new["content"] = json.dumps(payload, ensure_ascii=False)
-    for key in ("text", "recognize_text"):
+    for key in ("text", "recognize_text", "translate_original_text"):
         if mat.get(key) == old:
             new[key] = text
+    doc["materials"][group].append(new)
+    seg["material_id"] = new["id"]
+
+
+def _expect_text(group, mat, expected):
+    if group != "texts" or _has_word_timing(mat) or mat.get("base_content"):
+        raise ValueError("Needs simple text without word timing")
+    payload = json.loads(mat["content"])
+    if not isinstance(expected, str) or payload.get("text") != expected:
+        raise ValueError("Original text does not match old")
+    styles = payload.get("styles")
+    end = len(expected.encode("utf-16-le")) // 2
+    if (_has_word_timing(payload) or not isinstance(styles, list) or len(styles) != 1
+            or styles[0].get("range") not in ([0, len(expected)], [0, end])):
+        raise ValueError("Needs a single full-span text style")
+
+
+def _empty_slot(item):
+    return (item.get("type") == "sticker_animation" and item.get("animations") == []
+            and item.get("multi_language_current","none") == "none"
+            and not item.keys() - {"id","type","animations","multi_language_current"})
+
+
+def _insert_subtitle(doc, track, seg, group, mat, fields, materials):
+    _expect_text(group, mat, fields["old"])
+    if _animated(seg):
+        raise ValueError("Cannot clone animated subtitle")
+    refs = seg.get("extra_material_refs", [])
+    if not isinstance(refs, list):
+        raise ValueError("Unsupported text references")
+    if sum(materials[ref][0]=="material_animations" for ref in refs) > 1:
+        raise ValueError("Ambiguous animation references")
+    copied_refs = []
+    for ref in refs:
+        kind, item = materials[ref]
+        if kind == "material_animations":
+            if not _empty_slot(item):
+                raise ValueError("Cannot clone existing text animation")
+            new = copy.deepcopy(item)
+            new["id"] = uuid.uuid4().hex
+            doc["materials"][kind].append(new)
+            copied_refs.append(new["id"])
+        elif kind == "speeds" and item.get("speed") == 1 and not item.get("curve_speed"):
+            speed = dict(item, id=uuid.uuid4().hex)
+            doc["materials"][kind].append(speed)
+            copied_refs.append(speed["id"])
+        else:
+            raise ValueError(f"Unsupported subtitle reference: {kind}")
+    start = _us(fields["start"], "start")
+    duration = _us(fields["duration"], "duration")
+    if duration <= 0:
+        raise ValueError("Subtitle duration must exceed zero")
+    newseg = copy.deepcopy(seg)
+    newseg["id"] = uuid.uuid4().hex
+    newseg["target_timerange"] = dict(start=start, duration=duration)
+    if newseg.get("source_timerange") is not None:
+        raise ValueError("Subtitle with source timing needs a project-specific edit")
+    if "extra_material_refs" in newseg:
+        newseg["extra_material_refs"] = copied_refs
+    _replace_text(doc, newseg, group, mat, fields["text"])
+    if newseg["material_id"] == mat["id"]:
+        newmat = copy.deepcopy(mat)
+        newmat["id"] = uuid.uuid4().hex
+        doc["materials"][group].append(newmat)
+        newseg["material_id"] = newmat["id"]
+    cloned = next(m for m in doc["materials"][group] if m["id"]==newseg["material_id"])
+    for font in cloned.get("fonts") or []:
+        if "id" in font:
+            font["id"] = uuid.uuid4().hex
+    newseg["render_index"] = max(s.get("render_index",0) for s in track["segments"]) + 1
+    track["segments"].append(newseg)
+    track["segments"].sort(key=lambda clip: clip["target_timerange"]["start"])
+
+
+def _slide_up(doc, seg, group, mat, fields, materials):
+    _expect_text(group, mat, fields["old"])
+    duration = _us(fields["duration"], "duration")
+    if not 0 < duration < seg["target_timerange"]["duration"] or _animated(seg):
+        raise ValueError("Entrance duration must fit a text segment without keyframes")
+    path = Path(_text(fields["preset_dir"], "preset_dir"))
+    if not path.is_absolute() or not (path / "config.json").is_file() or not (path / "anim.prefab").is_file():
+        raise ValueError("preset_dir must contain the locally cached native config.json and anim.prefab")
+    if path.name in ("", ".", "..") or "6763470111253729803" not in path.parts:
+        raise ValueError("Expected the native slide-up preset 6763470111253729803")
+    refs = seg.setdefault("extra_material_refs", [])
+    animations = [materials[ref][1] for ref in refs if materials[ref][0] == "material_animations"]
+    if any(not _empty_slot(item) for item in animations) or len(animations) > 1:
+        raise ValueError("Existing text animation requires manual editing")
+    if animations:
+        # Replace the slot even if it is shared, leaving all other segments untouched.
+        slot = copy.deepcopy(animations[0])
+        oldid = slot["id"]
+        slot["id"] = uuid.uuid4().hex
+        refs[refs.index(oldid)] = slot["id"]
+    else:
+        slot = dict(id=uuid.uuid4().hex, type="sticker_animation", animations=[])
+        refs.append(slot["id"])
+    slot["animations"] = [dict(id="6763470111253729803", type="in", duration=duration,
+                               path=str(path), resource_id="6763470111253729803",
+                               source_platform=1, name="向上滑动", category_id="2066", material_type="1")]
+    doc["materials"].setdefault("material_animations", []).append(slot)
+
+
+def _highlight(doc, seg, group, mat, fields):
+    _expect_text(group, mat, fields["old"])
+    keyword = _text(fields["keyword"], "keyword")
+    color = fields["color"]
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise ValueError("color must be #RRGGBB")
+    payload = json.loads(mat["content"])
+    original = payload["styles"][0]
+    fill = original.get("fill")
+    if not isinstance(fill, dict):
+        raise ValueError("Highlight requires an explicit solid fill")
+    content = fill.get("content")
+    if (not isinstance(content, dict) or content.get("render_type") != "solid"
+            or not isinstance(content.get("solid"), dict)
+            or not isinstance(content["solid"].get("color"), list)
+            or original.get("effectStyle")):
+        raise ValueError("Highlight needs a plain solid fill without text effects")
+    text = payload["text"]
+    indexes = []
+    cursor = 0
+    while True:
+        found = text.find(keyword, cursor)
+        if found < 0:
+            break
+        indexes.append((found, found + len(keyword)))
+        cursor = found + len(keyword)
+    if not indexes:
+        raise ValueError("keyword is not present in the original text")
+    utf16 = original["range"][1] != len(text)
+    def offset(pos):
+        return len(text[:pos].encode("utf-16-le")) // 2 if utf16 else pos
+    rgb = [int(color[i:i+2], 16) / 255 for i in (1, 3, 5)]
+    styles = []
+    def add(start, end, highlighted):
+        if start == end:
+            return
+        style = copy.deepcopy(original)
+        style["range"] = [offset(start), offset(end)]
+        if highlighted:
+            style["fill"]["content"]["solid"]["color"] = rgb
+        styles.append(style)
+    cursor = 0
+    for start, end in indexes:
+        add(cursor, start, False)
+        add(start, end, True)
+        cursor = end
+    add(cursor, len(text), False)
+    payload["styles"] = styles
+    new = copy.deepcopy(mat)
+    new["id"] = uuid.uuid4().hex
+    new["content"] = json.dumps(payload, ensure_ascii=False)
     doc["materials"][group].append(new)
     seg["material_id"] = new["id"]
 
@@ -223,7 +385,15 @@ def _edit(doc, op, fields):
             raise ValueError("points must be an array of [seconds, multiplier] arrays")
         draft.add_zoom(seg, [(_us(t, "point time"), _number(z, "multiplier", .001, 100)) for t, z in pairs])
     elif op == "replace_text":
+        if "old" in fields:
+            _expect_text(group, mat, fields["old"])
         _replace_text(doc, seg, group, mat, fields["text"])
+    elif op == "insert_subtitle":
+        _insert_subtitle(doc, track, seg, group, mat, fields, materials)
+    elif op == "slide_up":
+        _slide_up(doc, seg, group, mat, fields, materials)
+    elif op == "highlight":
+        _highlight(doc, seg, group, mat, fields)
     elif op == "remove":
         track["segments"].remove(seg)
 
