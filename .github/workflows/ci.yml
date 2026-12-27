@@ -46,6 +46,7 @@ jobs:
 
       - name: Syntax, CLI smoke checks, and unit tests
         env:
+          PYTHONUTF8: "1"
           PYTHONPATH: scripts
           PYTHONDONTWRITEBYTECODE: "1"
         run: |

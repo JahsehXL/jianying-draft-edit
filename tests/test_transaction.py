@@ -11,7 +11,7 @@ class TransactionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.tmp.name).resolve()
         self.root, self.job = self.dir / 'draft', self.dir / 'job'
         self.root.mkdir()
         self.doc = dict(id='timeline', duration=1000000, fps=30, tracks=[], materials={'drafts': []})

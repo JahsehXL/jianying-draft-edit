@@ -14,7 +14,7 @@ class MediaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.dir = Path(cls.tmp.name)
+        cls.dir = Path(cls.tmp.name).resolve()
         def make(name, filters, codec):
             subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', filters, '-t', '2',
                             *codec, str(cls.dir / name)], check=True)

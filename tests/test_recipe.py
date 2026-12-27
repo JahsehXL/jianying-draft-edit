@@ -14,7 +14,7 @@ class RecipeTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.work = Path(temp.name)
+        self.work = Path(temp.name).resolve()
         self.src = self.work/"素材"
         self.src.mkdir()
         Image.new("RGB",(120,90),"blue").save(self.src/"背景.png")
